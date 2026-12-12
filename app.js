@@ -77,7 +77,7 @@ function initGis() {
       const w = tokenWaiters; tokenWaiters = [];
       if (r.error) { w.forEach((x) => x.rej(new Error(r.error))); return; }
       token = { token: r.access_token, exp: Date.now() + Number(r.expires_in || 3600) * 1000 };
-      LS.set("token", token); sendTokenToSW(); updateLogin();
+      LS.set("token", token); LS.set("loggedIn", true); sendTokenToSW(); updateLogin();
       w.forEach((x) => x.res(token.token));
     },
     error_callback: (e) => { const w = tokenWaiters; tokenWaiters = []; w.forEach((x) => x.rej(new Error(e.type || "login"))); },
@@ -85,14 +85,31 @@ function initGis() {
   return true;
 }
 class AuthError extends Error {}
-function getToken(interactive) {
-  if (tokenValid()) return Promise.resolve(token.token);
+function getToken(interactive, force) {
+  if (!force && tokenValid()) return Promise.resolve(token.token);
   if (!interactive) return Promise.reject(new AuthError("ログインが必要です"));
   if (!CFG.clientId) return Promise.reject(new Error("config.js に clientId がありません"));
   if (!initGis()) return Promise.reject(new Error("Google のログイン部品を読み込めません (圏外?)"));
   return new Promise((res, rej) => { tokenWaiters.push({ res, rej }); tokenClient.requestAccessToken({ prompt: "" }); });
 }
 function updateLogin() { $("login").style.display = tokenValid() ? "none" : ""; }
+
+// ログインの自動更新。Google のトークンは約1時間で切れる。ログインの窓はタップの中でしか開けないので、
+// 期限の10分前を過ぎたら、次に画面をタップしたときに裏で取り直す (同意済みなら窓はすぐ閉じる)。
+let renewing = null;
+function wasLoggedIn() { return LS.get("loggedIn", !!token); }
+function needsRenew() {
+  return wasLoggedIn() && navigator.onLine && !!CFG.clientId && (!token || Date.now() > token.exp - 10 * 60000);
+}
+function renewToken() {
+  if (!renewing) renewing = getToken(true, true).finally(() => { renewing = null; });
+  return renewing;
+}
+document.addEventListener("click", (e) => {
+  if (e.target.closest("#login, #logout") || renewing || !needsRenew()) return;
+  const wasValid = tokenValid();
+  renewToken().then(() => { if (!wasValid) refreshAll(); }).catch(() => {});
+}, true);
 
 async function api(path, opts = {}, base = API) {
   const t = await getToken(false);
@@ -243,6 +260,7 @@ function play(f) {
   if (!navigator.serviceWorker || !navigator.serviceWorker.controller) {
     msg("準備中です。画面を一度読み込み直してください。"); return;
   }
+  if (!savedMeta[f.id] && !tokenValid() && renewing) { renewing.then(() => play(f), (e) => msg("ログインできません: " + e.message)); return; }
   if (!savedMeta[f.id] && !tokenValid()) { msg("ログインすると再生できます (端末に保存した録音はログインなしで聴けます)"); return; }
   current = f;
   $("nowTitle").textContent = `${f.prog}  ${f.label}`;
@@ -616,7 +634,7 @@ $("rate").textContent = settings.rate.toFixed(1) + "x";
 $("login").onclick = () => getToken(true).then(refreshAll).catch((e) => msg(e.message));
 $("logout").onclick = () => {
   if (token && window.google && google.accounts) google.accounts.oauth2.revoke(token.token, () => {});
-  token = null; LS.set("token", null); updateLogin();
+  token = null; LS.set("token", null); LS.set("loggedIn", false); updateLogin();
 };
 $("reload").onclick = () => refreshAll();
 
@@ -631,6 +649,7 @@ if (navigator.connection) navigator.connection.addEventListener("change", () => 
 async function refreshAll() {
   msg("");
   updateLogin(); updateNet();
+  if (!tokenValid() && wasLoggedIn() && CFG.clientId) { msg("ログインの期限が切れました。画面をタップすると取り直します"); return; }
   if (!tokenValid()) { msg(CFG.clientId ? "ログインしてください (端末に保存した録音はログインなしで聴けます)" : "config.js に OAuth クライアント ID を設定してください"); return; }
   try {
     await refreshList();
