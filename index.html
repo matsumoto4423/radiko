@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111418">
+<title>ラジオ録音プレーヤー</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+  :root { --bg:#111418; --panel:#1b2027; --line:#2a313b; --fg:#e8ecf1; --dim:#9aa4b2; --accent:#ff8a3d; --ok:#5ccf8a; --warn:#e6c35c; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif; padding-bottom: 210px; }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); }
+  .bar { display:flex; gap:8px; align-items:center; padding:10px 12px; }
+  .bar h1 { font-size:17px; margin:0; flex:1; }
+  nav { display:flex; }
+  nav button { flex:1; background:none; border:0; color:var(--dim); padding:10px 0; font-size:14px; border-bottom:2px solid transparent; }
+  nav button.on { color:var(--fg); border-color:var(--accent); }
+  button, select, input { font:inherit; }
+  .btn { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:7px 12px; }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#111; font-weight:600; }
+  .chips { display:flex; gap:6px; padding:8px 12px; overflow-x:auto; }
+  .chip { border:1px solid var(--line); border-radius:16px; padding:4px 12px; background:none; color:var(--dim); white-space:nowrap; }
+  .chip.on { color:#111; background:var(--fg); }
+  .search { padding:0 12px 8px; display:flex; gap:6px; }
+  .search input, .search select { flex:1; background:var(--panel); border:1px solid var(--line); color:var(--fg); border-radius:8px; padding:8px; min-width:0; }
+  ul.list { list-style:none; margin:0; padding:0; }
+  ul.list li { padding:10px 12px; border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center; }
+  li .main { flex:1; min-width:0; }
+  li .title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  li .sub { color:var(--dim); font-size:12.5px; }
+  li.playing .title { color:var(--accent); }
+  .badge { font-size:11px; border-radius:4px; padding:1px 5px; margin-right:4px; }
+  .b-new { background:var(--accent); color:#111; } .b-mid { background:var(--warn); color:#111; } .b-done { background:var(--line); color:var(--dim); }
+  .b-saved { border:1px solid var(--ok); color:var(--ok); }
+  .prog { height:3px; background:var(--line); border-radius:2px; margin-top:4px; }
+  .prog i { display:block; height:3px; background:var(--accent); border-radius:2px; }
+  .empty { color:var(--dim); padding:24px 12px; text-align:center; }
+  section { display:none; } section.on { display:block; }
+  .pad { padding:12px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 0; border-bottom:1px solid var(--line); }
+  .row label { flex:1; }
+  #player { position:fixed; left:0; right:0; bottom:0; background:var(--panel); border-top:1px solid var(--line); padding:10px 12px calc(10px + env(safe-area-inset-bottom)); z-index:10; }
+  #player .now { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; }
+  #player .times { display:flex; justify-content:space-between; color:var(--dim); font-size:12px; }
+  #seek { width:100%; accent-color:var(--accent); }
+  .ctrls { display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:4px; }
+  .ctrls button { background:none; border:0; color:var(--fg); font-size:15px; padding:6px 8px; }
+  .ctrls .play { font-size:28px; width:56px; height:56px; border-radius:50%; background:var(--accent); color:#111; }
+  #detail { white-space:pre-wrap; color:var(--dim); font-size:13px; max-height:30vh; overflow:auto; }
+  dialog { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:12px; max-width:92vw; }
+  dialog::backdrop { background:#0008; }
+  .msg { padding:8px 12px; background:#3a2a1a; color:var(--warn); font-size:13px; display:none; }
+  .msg.on { display:block; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar"><h1>ラジオ録音</h1>
+    <span id="net" class="sub"></span>
+    <button id="login" class="btn primary">ログイン</button>
+    <button id="reload" class="btn" title="一覧を更新">↻</button>
+  </div>
+  <nav>
+    <button data-tab="lib" class="on">録音</button>
+    <button data-tab="saved">端末</button>
+    <button data-tab="rsv">予約</button>
+    <button data-tab="set">設定</button>
+  </nav>
+  <div id="msg" class="msg"></div>
+</header>
+
+<section id="lib" class="on">
+  <div class="chips" id="filters">
+    <button class="chip on" data-f="all">すべて</button>
+    <button class="chip" data-f="new">未聴</button>
+    <button class="chip" data-f="mid">途中</button>
+    <button class="chip" data-f="done">聴いた</button>
+    <button class="chip" data-f="saved">端末に保存</button>
+  </div>
+  <div class="search">
+    <input id="q" type="search" placeholder="番組名で絞り込み">
+    <select id="prog"><option value="">全番組</option></select>
+  </div>
+  <ul class="list" id="files"></ul>
+</section>
+
+<section id="saved">
+  <div class="pad"><div id="usage" class="sub"></div></div>
+  <ul class="list" id="savedList"></ul>
+</section>
+
+<section id="rsv">
+  <div class="search">
+    <input id="gq" type="search" placeholder="番組表を検索 (番組名・出演者)">
+    <select id="gst"><option value="">全局</option></select>
+  </div>
+  <div class="pad sub" id="guideInfo"></div>
+  <ul class="list" id="guideList"></ul>
+  <div class="pad"><b>この端末からの予約</b></div>
+  <ul class="list" id="myRsv"></ul>
+  <div class="pad"><b>録音予定 (録音プログラムの設定)</b> <span class="sub" id="schedInfo"></span></div>
+  <ul class="list" id="sched"></ul>
+</section>
+
+<section id="set">
+  <div class="pad">
+    <div class="row"><label>Wi-Fi のとき新しい未聴の録音を自動で保存する本数</label>
+      <input id="autoN" type="number" min="0" max="50" style="width:70px" class="btn"></div>
+    <div class="row"><label>Wi-Fi で再生した録音も保存する</label><input id="savePlayed" type="checkbox"></div>
+    <div class="row"><label>回線の種類が分からないときも Wi-Fi とみなす</label><input id="assumeWifi" type="checkbox"></div>
+    <div class="row"><label>聴き終えて7日たった録音を端末から消す</label><input id="autoDel" type="checkbox"></div>
+    <div class="row"><label>聴いた位置を Googleドライブに保存 (機種変更しても続きから)</label><input id="syncPos" type="checkbox"></div>
+    <div class="row"><label>スキップ 戻る / 送る (秒)</label><span>15 / 30</span></div>
+    <div class="row"><label>バージョン</label><span id="ver" class="sub"></span></div>
+    <div class="row"><label>ログアウト</label><button id="logout" class="btn">ログアウト</button></div>
+  </div>
+</section>
+
+<div id="player">
+  <div class="now" id="nowTitle">再生していません</div>
+  <div id="detail"></div>
+  <input id="seek" type="range" min="0" max="1000" value="0">
+  <div class="times"><span id="cur">0:00</span><span id="sleepInfo"></span><span id="dur">0:00</span></div>
+  <div class="ctrls">
+    <button id="rate">1.0x</button>
+    <button id="back">↺15</button>
+    <button id="play" class="play">▶</button>
+    <button id="fwd">30↻</button>
+    <button id="sleep">⏾</button>
+    <button id="info">ⓘ</button>
+  </div>
+  <audio id="audio" preload="metadata"></audio>
+</div>
+
+<dialog id="dlg"><div id="dlgBody"></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px" id="dlgBtns"></div></dialog>
+
+<script src="config.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="app.js"></script>
+</body>
+</html>
