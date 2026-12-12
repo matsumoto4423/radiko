@@ -1,6 +1,6 @@
 // Service Worker: アプリ本体のキャッシュ (圏外でも起動) と、録音の再生中継。
 // 更新したら VERSION を上げること (pwa_deploy.py が自動で上げる)。
-const VERSION = "2026.12.12-3";
+const VERSION = "2026.12.12-4";
 const SHELL = "shell-" + VERSION;
 const AUDIO = "audio-v1";           // 端末に保存した録音 (バージョンを変えても消さない)
 const META = "meta-v1";             // トークンなどの小さなデータ
@@ -71,18 +71,49 @@ async function fromCache(req, key) {
     "Content-Range": `bytes ${start}-${end}/${size}`, "Accept-Ranges": "bytes" } });
 }
 
-async function fromDrive(req, id) {
+// ファイルの大きさ。Drive の応答の Content-Range はブラウザから読めない (CORS で公開されていない)
+// ことがあるので、大きさは自分で調べて Content-Range を組み立てる。
+const sizes = new Map();
+async function driveSize(id, t, hint) {
+  if (hint > 0) { sizes.set(id, hint); return hint; }
+  if (sizes.has(id)) return sizes.get(id);
+  const r = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?fields=size`, {
+    headers: { Authorization: "Bearer " + t } });
+  if (!r.ok) return { status: r.status };
+  const size = Number((await r.json()).size || 0);
+  if (size > 0) sizes.set(id, size);
+  return size;
+}
+
+function errorResponse(status, text) {
+  return new Response(text, { status, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+}
+
+async function fromDrive(req, id, sizeHint) {
   const t = await loadToken();
-  if (!t) return new Response("ログインが必要です", { status: 401 });
-  const { start } = parseRange(req.headers.get("range"), 0);
-  let end = parseRange(req.headers.get("range"), 0).end;
-  if (isNaN(end) || end - start + 1 > CHUNK) end = start + CHUNK - 1;
+  if (!t) return errorResponse(401, "ログインが必要です");
+  const size = await driveSize(id, t, sizeHint);
+  if (typeof size === "object") {
+    if (size.status === 401) { token = null; tokenExp = 0; }
+    return errorResponse(size.status, "Drive " + size.status);
+  }
+  if (!size) return errorResponse(500, "ファイルの大きさが分かりません");
+  let { start, end } = parseRange(req.headers.get("range"), size);
+  if (start >= size) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+  if (isNaN(end) || end >= size) end = size - 1;
+  if (end - start + 1 > CHUNK) end = start + CHUNK - 1;
   const r = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?alt=media`, {
     headers: { Authorization: "Bearer " + t, Range: `bytes=${start}-${end}` } });
   if (r.status === 401) { token = null; tokenExp = 0; }
-  const headers = new Headers({ "Content-Type": "audio/mpeg", "Accept-Ranges": "bytes" });
-  for (const h of ["Content-Range", "Content-Length"]) if (r.headers.get(h)) headers.set(h, r.headers.get(h));
-  return new Response(r.body, { status: r.status, headers });
+  if (!r.ok) return errorResponse(r.status, "Drive " + r.status + ": " + (await r.text()).slice(0, 200));
+  if (r.status === 200) {
+    // 範囲指定が無視されて全体が返ってきた
+    return new Response(r.body, { status: 200, headers: {
+      "Content-Type": "audio/mpeg", "Content-Length": String(size), "Accept-Ranges": "bytes" } });
+  }
+  return new Response(r.body, { status: 206, headers: {
+    "Content-Type": "audio/mpeg", "Accept-Ranges": "bytes",
+    "Content-Length": String(end - start + 1), "Content-Range": `bytes ${start}-${end}/${size}` } });
 }
 
 self.addEventListener("fetch", (e) => {
@@ -90,7 +121,14 @@ self.addEventListener("fetch", (e) => {
   if (url.origin === location.origin && url.pathname.includes("/stream/")) {
     const id = url.pathname.split("/stream/")[1];
     const key = new URL("stream/" + id, self.registration.scope).href;
-    e.respondWith((async () => (await fromCache(e.request, key)) || fromDrive(e.request, id))());
+    const sizeHint = Number(url.searchParams.get("size") || 0);
+    e.respondWith((async () => {
+      try {
+        return (await fromCache(e.request, key)) || (await fromDrive(e.request, id, sizeHint));
+      } catch (err) {
+        return errorResponse(502, "通信できません: " + err.message);
+      }
+    })());
     return;
   }
   if (url.origin === location.origin && e.request.method === "GET") {

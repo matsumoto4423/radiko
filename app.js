@@ -247,7 +247,7 @@ function play(f) {
   current = f;
   $("nowTitle").textContent = `${f.prog}  ${f.label}`;
   $("detail").textContent = "";
-  audio.src = streamUrl(f.id);
+  audio.src = streamUrl(f.id) + (f.size ? "?size=" + f.size : "");
   audio.playbackRate = settings.rate;
   const p = pos[f.id];
   audio.addEventListener("loadedmetadata", () => {
@@ -288,7 +288,19 @@ audio.addEventListener("timeupdate", () => {
 audio.addEventListener("play", () => { $("play").textContent = "❚❚"; });
 audio.addEventListener("pause", () => { $("play").textContent = "▶"; savePos(true); renderList(); schedulePosSync(); });
 audio.addEventListener("ended", () => { savePos(true); renderList(); schedulePosSync(); if (sleepAtEnd) clearSleep(); });
-audio.addEventListener("error", () => { if (current) msg("再生できません。ログインし直すか、通信状態を確認してください。"); });
+audio.addEventListener("error", async () => {
+  if (!current || !audio.src) return;
+  // 中継の応答を見て、原因を表示する
+  let why = "";
+  try {
+    const r = await fetch(audio.src, { headers: { Range: "bytes=0-1" } });
+    if (r.status === 401) why = " (ログインし直してください)";
+    else if (!r.ok) why = ` (${r.status}: ${(await r.text()).slice(0, 120)})`;
+    else why = ` (${r.status} ${r.headers.get("Content-Range") || ""} コード ${audio.error ? audio.error.code : "?"})`;
+  } catch (e) { why = " (" + e.message + ")"; }
+  if (/ログイン/.test(why)) { token = null; LS.set("token", null); updateLogin(); }
+  msg("再生できません" + why);
+});
 
 let seeking = false;
 $("seek").addEventListener("input", () => { seeking = true; if (isFinite(audio.duration)) $("cur").textContent = fmtTime($("seek").value / 1000 * audio.duration); });
