@@ -464,6 +464,10 @@ let posFileId = LS.get("posFileId", null);
 let posSyncTimer = null;
 function schedulePosSync() { clearTimeout(posSyncTimer); posSyncTimer = setTimeout(() => syncPositions().catch(() => {}), 3000); }
 async function syncPositions() {
+  try { await syncPositionsInner(); }
+  finally { await syncPlayed().catch(() => {}); }
+}
+async function syncPositionsInner() {
   if (!settings.syncPos || !tokenValid() || !navigator.onLine) return;
   if (!posFileId) {
     const f = await listQuery("name='positions.json' and trashed=false", "id,name", "appDataFolder");
@@ -485,6 +489,46 @@ async function syncPositions() {
   }
   LS.set("posFileId", posFileId);
   renderList();
+}
+// ---------- 聴き終えた録音の一覧を PC の録音プログラムに知らせる ----------
+// マイドライブ直下の radiko_played.json に {name, doneAt} を書く。PC 側はこれを見て、
+// 聴いて7日たった録音をドライブから消す (NAS にコピーがあるものだけ)。
+const PLAYED_FILE = "radiko_played.json";
+let playedFileId = LS.get("playedFileId", null);
+async function syncPlayed() {
+  if (!tokenValid() || !navigator.onLine || !files.length) return;
+  const byId = {};
+  for (const f of files) byId[f.id] = f.name;
+  const mine = {}, notDone = new Set();
+  for (const [id, name] of Object.entries(byId)) {
+    const p = pos[id];
+    if (p && p.done && p.doneAt) mine[name] = p.doneAt; else notDone.add(name);
+  }
+  const key = JSON.stringify(mine);
+  if (key === LS.get("playedSent", null)) return;
+  if (!playedFileId) {
+    const f = await listQuery(`name='${PLAYED_FILE}' and 'root' in parents and trashed=false`, "id,name");
+    playedFileId = f.length ? f[0].id : null;
+  }
+  const merged = {};
+  if (playedFileId) {
+    try {
+      const remote = await (await api(`/files/${playedFileId}?alt=media`)).json();
+      for (const it of (remote && remote.items) || []) if (it && it.name && it.doneAt) merged[it.name] = it.doneAt;
+    } catch (e) { playedFileId = null; }
+  }
+  for (const n of notDone) delete merged[n];  // 「未聴に戻す」にしたもの
+  for (const [n, t] of Object.entries(mine)) merged[n] = merged[n] ? Math.min(merged[n], t) : t;
+  const limit = Date.now() - 90 * 86400000;
+  const items = Object.entries(merged).filter(([, t]) => t >= limit).map(([name, doneAt]) => ({ name, doneAt }));
+  const body = JSON.stringify({ updated: new Date().toISOString(), items });
+  if (playedFileId) {
+    await api(`/files/${playedFileId}?uploadType=media`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body }, UPLOAD);
+  } else {
+    playedFileId = (await multipartCreate({ name: PLAYED_FILE, mimeType: "application/json" }, body)).id;
+  }
+  LS.set("playedFileId", playedFileId);
+  LS.set("playedSent", key);
 }
 async function multipartCreate(meta, body) {
   const b = "b" + Math.random().toString(36).slice(2);

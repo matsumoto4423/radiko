@@ -1,0 +1,10 @@
+# 公開リポジトリ: 設定・秘密情報は置かない
+*.json
+.env
+.env.*
+*.key
+*.pem
+*.log
+.deployed_hash
+deploy.json
+*.txt
