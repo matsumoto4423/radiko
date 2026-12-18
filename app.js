@@ -25,6 +25,19 @@ let settings = Object.assign({ autoN: 5, savePlayed: true, assumeWifi: false, au
 let files = LS.get("files", []);          // 録音の一覧 [{id,name,size,key,prog,label}]
 let infoIds = LS.get("infoIds", {});      // 番組情報 .json のファイルID (名前 -> ID)
 let pos = LS.get("pos", {});              // 聴いた位置 {id: {t, d, done, u, doneAt}}
+// 9割以上聴いたら「聴いた」とみなす
+const DONE_RATIO = 0.9;
+function markNearlyDone() {
+  let changed = false;
+  for (const p of Object.values(pos)) {
+    if (p && !p.done && p.d > 0 && (p.t || 0) >= p.d * DONE_RATIO) {
+      p.done = true; p.doneAt = p.doneAt || p.u || Date.now(); changed = true;
+    }
+  }
+  if (changed) LS.set("pos", pos);
+  return changed;
+}
+markNearlyDone();
 let savedMeta = LS.get("savedMeta", {});  // 端末に保存した録音 {id: {name, size, at}}
 let appFolderId = LS.get("appFolderId", null);
 let token = LS.get("token", null);        // {token, exp}
@@ -286,7 +299,7 @@ function savePos(force) {
   const now = Date.now();
   if (!force && now - lastSave < 5000) return;
   lastSave = now;
-  const done = audio.ended || audio.currentTime >= audio.duration - 30;
+  const done = audio.ended || audio.currentTime >= audio.duration * DONE_RATIO;
   const prev = pos[current.id] || {};
   // 一度聴き終えた録音は、聴き直しても「聴いた」のまま (メニューで未聴に戻せる)
   pos[current.id] = { t: audio.currentTime, d: audio.duration, done: done || !!prev.done,
@@ -477,6 +490,7 @@ async function syncPositionsInner() {
     try {
       const remote = await (await api(`/files/${posFileId}?alt=media`)).json();
       for (const [id, p] of Object.entries(remote || {})) if (!pos[id] || (p.u || 0) > (pos[id].u || 0)) pos[id] = p;
+      markNearlyDone();
       LS.set("pos", pos);
     } catch (e) { posFileId = null; }
   }
