@@ -600,26 +600,39 @@ async function loadGuideTab() {
   renderGuide(); renderRsv();
 }
 
+// 過去の番組がまだ録れるか (radiko は朝5時区切りで7日前の分まで公開)。時刻はどれも日本時間
+function stillOpen(start) {
+  const day = (ms) => Math.floor((ms - 5 * 3600000) / 86400000);
+  return day(Date.now() + 9 * 3600000) - day(Date.parse(start + ":00Z")) <= 7;
+}
+// いま選んでいる範囲の番組。過去は新しい順
+function guideRows() {
+  if ($("gwhen").value !== "past") return guide.programs;
+  return (guide.past || []).filter((g) => stillOpen(g.s)).sort((a, b) => (a.s < b.s ? 1 : a.s > b.s ? -1 : 0));
+}
+let shownRows = [];
+
 function renderGuide() {
   if (!guide) return;
-  const q = norm($("gq").value), st = $("gst").value;
+  const q = norm($("gq").value), st = $("gst").value, past = $("gwhen").value === "past";
   if (!q && !st) { $("guideList").innerHTML = ""; return; }
-  const hits = guide.programs.filter((g) => (!st || g.st === st) && (!q || norm(g.t + " " + g.p).includes(q))).slice(0, 100);
+  const hits = shownRows = guideRows().filter((g) => (!st || g.st === st) && (!q || norm(g.t + " " + g.p).includes(q))).slice(0, 100);
   $("guideList").innerHTML = hits.length ? hits.map((g, i) => {
     const d = new Date(g.s.slice(0, 10) + "T00:00:00Z");
-    return `<li data-i="${guide.programs.indexOf(g)}"><div class="main"><div class="title">${esc(g.t)}</div>
+    return `<li data-i="${i}"><div class="main"><div class="title">${esc(g.t)}</div>
       <div class="sub">${+g.s.slice(5, 7)}/${+g.s.slice(8, 10)}(${WD[d.getUTCDay()]}) ${g.s.slice(11, 16)}-${g.e.slice(11, 16)} [${esc(g.st)}] ${esc(g.p)}</div></div>
-      <button class="btn primary" data-act="rsv">予約</button></li>`;
+      <button class="btn primary" data-act="rsv">${past ? "録音" : "予約"}</button></li>`;
   }).join("") : '<li class="empty">見つかりません</li>';
 }
 $("gq").addEventListener("input", renderGuide);
 $("gst").addEventListener("change", renderGuide);
+$("gwhen").addEventListener("change", renderGuide);
 $("guideList").addEventListener("click", async (e) => {
   const li = e.target.closest("li[data-i]"); if (!li) return;
-  const g = guide.programs[+li.dataset.i];
+  const g = shownRows[+li.dataset.i], past = $("gwhen").value === "past";
   const date = g.s.slice(0, 10), wd = (new Date(date + "T00:00:00Z").getUTCDay() + 6) % 7;
-  const v = await dialog(`<b>${esc(g.t)}</b><div class="sub">[${esc(g.st)}] ${date} ${g.s.slice(11, 16)}-${g.e.slice(11, 16)}</div><p>録音を予約しますか?</p>`,
-    [["この回だけ", "once", "primary"], [`毎週${PY_WD[wd]}曜`, "weekly"], ["やめる", null]]);
+  const v = await dialog(`<b>${esc(g.t)}</b><div class="sub">[${esc(g.st)}] ${date} ${g.s.slice(11, 16)}-${g.e.slice(11, 16)}</div><p>${past ? "この放送を録音しますか?" : "録音を予約しますか?"}</p>`,
+    [["この回だけ", "once", "primary"], [`毎週${PY_WD[wd]}曜${past ? " (この回から)" : ""}`, "weekly"], ["やめる", null]]);
   if (!v) return;
   try {
     await getToken(true);
@@ -627,7 +640,7 @@ $("guideList").addEventListener("click", async (e) => {
     rsv.items.push({ id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())), frequency: v, station: g.st, title: g.t,
       date, weekday: wd, start: g.s.slice(11, 16), end: g.e.slice(11, 16), added_at: new Date().toISOString() });
     await saveReservations();
-    msg("予約しました。録音プログラムが10分以内に読み込みます。");
+    msg(past ? "受け付けました。PC の録音プログラムが10分ほどで録音を始めます。" : "予約しました。録音プログラムが10分以内に読み込みます。");
     renderRsv();
   } catch (err) { msg("予約できません: " + err.message); }
 });

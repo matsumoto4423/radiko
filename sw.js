@@ -1,6 +1,6 @@
 // Service Worker: アプリ本体のキャッシュ (圏外でも起動) と、録音の再生中継。
 // 更新したら VERSION を上げること (pwa_deploy.py が自動で上げる)。
-const VERSION = "2026.12.18-1";
+const VERSION = "2026.12.20-1";
 const SHELL = "shell-" + VERSION;
 const AUDIO = "audio-v1";           // 端末に保存した録音 (バージョンを変えても消さない)
 const META = "meta-v1";             // トークンなどの小さなデータ

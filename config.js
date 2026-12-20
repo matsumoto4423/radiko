@@ -5,4 +5,4 @@ window.APP_CONFIG = {
   folderName: "radiko2",      // 録音を保存している Googleドライブのフォルダ名
   folderId: "1eYm335S8Np3nArfdvqqIHmEDHi-sxWqW",               // 分かっていれば フォルダID (空なら名前で探す)
   reservationFileName: "radiko_reservations.json", // マイドライブ直下に作る予約ファイル
-};v
+};
